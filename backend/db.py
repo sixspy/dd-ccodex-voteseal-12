@@ -126,9 +126,17 @@ CREATE TABLE IF NOT EXISTS execution_receipts(
   proposal_id INTEGER NOT NULL REFERENCES proposals(id),
   queue_id INTEGER REFERENCES timelock_queue(id),
   status TEXT NOT NULL,
+  bridge_state TEXT NOT NULL DEFAULT 'ready',
   tx_digest TEXT NOT NULL,
   executed_by TEXT NOT NULL,
   created_at REAL NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS stub_bridge_state(
+  id INTEGER PRIMARY KEY,
+  name TEXT UNIQUE NOT NULL,
+  state TEXT NOT NULL,
+  updated_at REAL NOT NULL,
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS veto_records(
@@ -300,18 +308,34 @@ def seed(conn: sqlite3.Connection) -> None:
         )
     for row in _load_json("execution_receipts.json"):
         conn.execute(
-            "INSERT INTO execution_receipts(code,proposal_id,queue_id,status,tx_digest,executed_by,created_at,note) "
-            "VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO execution_receipts(code,proposal_id,queue_id,status,bridge_state,tx_digest,executed_by,created_at,note) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 row["code"],
                 row["proposal_id"],
                 row.get("queue_id"),
                 row["status"],
+                row.get("bridge_state", "ready"),
                 row["tx_digest"],
                 row["executed_by"],
                 _t(row.get("created_at", anchor)),
                 row.get("note", ""),
             ),
+        )
+    # 外部桥默认空桩：l1_rpc 未接通前执行服务一律 501 拒写正式回执
+    if not conn.execute(
+        "SELECT 1 FROM stub_bridge_state WHERE name='l1_rpc'"
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO stub_bridge_state(name,state,updated_at,note) VALUES(?,?,?,?)",
+            ("l1_rpc", "stub", time.time(), "默认空桩，未接通主网节点"),
+        )
+    if not conn.execute(
+        "SELECT 1 FROM stub_bridge_state WHERE name='snapshot_oracle'"
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO stub_bridge_state(name,state,updated_at,note) VALUES(?,?,?,?)",
+            ("snapshot_oracle", "stub", time.time(), "默认空桩，链下投票源未实现"),
         )
     for row in _load_json("veto_records.json"):
         conn.execute(
@@ -341,9 +365,30 @@ def seed(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """对既有库做幂等迁移：补桥接态列与桥态表，不动登录与其它表。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(execution_receipts)").fetchall()}
+    if "bridge_state" not in cols:
+        conn.execute(
+            "ALTER TABLE execution_receipts ADD COLUMN bridge_state TEXT NOT NULL DEFAULT 'ready'"
+        )
+    now = time.time()
+    if not conn.execute("SELECT 1 FROM stub_bridge_state WHERE name='l1_rpc'").fetchone():
+        conn.execute(
+            "INSERT INTO stub_bridge_state(name,state,updated_at,note) VALUES(?,?,?,?)",
+            ("l1_rpc", "stub", now, "迁移置空桩，待桥接通升正"),
+        )
+    if not conn.execute("SELECT 1 FROM stub_bridge_state WHERE name='snapshot_oracle'").fetchone():
+        conn.execute(
+            "INSERT INTO stub_bridge_state(name,state,updated_at,note) VALUES(?,?,?,?)",
+            ("snapshot_oracle", "stub", now, "迁移置空桩"),
+        )
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         seed(conn)
 
 

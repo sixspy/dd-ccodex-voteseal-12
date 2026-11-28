@@ -36,7 +36,8 @@ def dashboard(user=Depends(current_user)):
             "proposals_by_status": by_status,
             "timelock_queued": queue_queued,
             "timelock_ready": queue_ready,
-            "receipts": c("SELECT COUNT(*) FROM execution_receipts"),
+            # 正式回执卡只数 official；shadow 草案不计，避免假绿
+            "receipts": c("SELECT COUNT(*) FROM execution_receipts WHERE status='official'"),
             "vetoes": c("SELECT COUNT(*) FROM veto_records"),
             "open_locks": c("SELECT COUNT(*) FROM resource_locks"),
         }

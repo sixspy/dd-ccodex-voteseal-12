@@ -1,6 +1,7 @@
 """资源争用锁。"""
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Annotated
 
@@ -22,14 +23,17 @@ def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
     existing = conn.execute(
         "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
     ).fetchone()
-    if existing and existing["holder"] != holder:
-        return False
     if existing:
-        return True
-    conn.execute(
-        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
-        (resource_key, holder, reason, time.time()),
-    )
+        # 同 holder 重入允许；他人持锁直接失败，不做读后写竞态
+        return existing["holder"] == holder
+    try:
+        # 依赖 resource_key UNIQUE 的原子插入：双会话对打时仅一条成功
+        conn.execute(
+            "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+            (resource_key, holder, reason, time.time()),
+        )
+    except sqlite3.IntegrityError:
+        return False
     return True
 
 

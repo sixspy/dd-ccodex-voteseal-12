@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""race_stub_exec：双会话对打「空桩写回执互斥」。
+
+用法：
+  python3 scripts/race_stub_exec [--base http://127.0.0.1:8000] --queue-id N
+对同一 ready 时锁条目，用 admin/delegate 两个会话同时发起升正请求，
+验收口径：恰一人 200 落正式回执，另一人 409 记争用、响应无成功句。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import urllib.error
+import urllib.request
+
+
+def _post(base: str, path: str, token: str | None = None, body: dict | None = None):
+    data = json.dumps(body or {}).encode()
+    req = urllib.request.Request(base.rstrip("/") + path, data=data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def _login(base: str, username: str, password: str) -> str:
+    code, text = _post(base, "/api/auth/login", body={"username": username, "password": password})
+    assert code == 200, f"登录失败 {username}: {code} {text}"
+    return json.loads(text)["token"]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8000")
+    ap.add_argument("--queue-id", type=int, required=True)
+    args = ap.parse_args()
+
+    tokens = {
+        "admin": _login(args.base, "admin", "admin123"),
+        "delegate": _login(args.base, "delegate", "delegate123"),
+    }
+    barrier = threading.Barrier(2)
+    results: dict[str, tuple] = {}
+
+    def fighter(name: str, token: str):
+        barrier.wait()
+        results[name] = _post(
+            args.base, f"/api/execute/{args.queue_id}/promote", token=token
+        )
+
+    threads = [threading.Thread(target=fighter, args=(n, t)) for n, t in tokens.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    ok = True
+    for name, (code, text) in sorted(results.items()):
+        print(f"[{name}] HTTP {code} {text}")
+        if code != 200:
+            if code != 409 or ("成功" in text or "official" in text):
+                ok = False
+    winners = [n for n, (code, _) in results.items() if code == 200]
+    if len(winners) != 1:
+        ok = False
+        print(f"互斥失败：胜者数={len(winners)}，期望恰 1 人")
+    else:
+        print(f"互斥成立：唯一胜者={winners[0]}，败方记争用")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -24,7 +24,8 @@ def timeline(limit: int = 50, user=Depends(current_user)):
             conn.execute(
                 "SELECT code, executed_by AS actor, 'execute' AS action, "
                 "printf('proposal:%s', proposal_id) AS target, tx_digest AS detail, created_at, "
-                "'receipt' AS kind FROM execution_receipts ORDER BY id DESC LIMIT ?",
+                "'receipt' AS kind, status, bridge_state FROM execution_receipts "
+                "ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         )
